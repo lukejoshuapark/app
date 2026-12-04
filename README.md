@@ -89,8 +89,10 @@ func (a *App) Services(ctx context.Context) ([]app.Service, error) {
 	}
 
 	return []app.Service{
-		app.NewShutdownService(db.Close),
-		app.NewShutdownService(cache.Close),
+		app.NewShutdownService(5*time.Second, func(ctx context.Context) error {
+			return db.Close()
+		}),
+		app.NewShutdownService(5*time.Second, cache.Shutdown),
 		NewAPIService(db, cache),
 	}, nil
 }
@@ -98,7 +100,9 @@ func (a *App) Services(ctx context.Context) ([]app.Service, error) {
 
 Shutdown actions only run after every other service has returned, so nothing
 is still using the resources they release.  They run concurrently, in no
-particular order.  Any errors they return, including panics, are joined into
+particular order.  Each action receives a context that ends after the timeout
+given to `NewShutdownService`, and should return as soon as possible once it
+does.  Any errors they return, including panics, are joined into
 the error returned by `app.Run`.
 
 If `Services` returns an error, no shutdown actions run, so release anything

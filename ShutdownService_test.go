@@ -15,7 +15,7 @@ import (
 func TestShutdownServiceRunsActionWhenContextEnds(t *testing.T) {
 	// Arrange.
 	var ran atomic.Bool
-	s := NewShutdownService(func() error { ran.Store(true); return nil })
+	s := NewShutdownService(time.Second, func(context.Context) error { ran.Store(true); return nil })
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// Act.
@@ -34,7 +34,7 @@ func TestShutdownServiceRunsActionWhenContextEnds(t *testing.T) {
 
 func TestShutdownServiceReturnsPanicAsError(t *testing.T) {
 	// Arrange.
-	s := NewShutdownService(func() error { panic("cleanup panicked") })
+	s := NewShutdownService(time.Second, func(context.Context) error { panic("cleanup panicked") })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -46,12 +46,36 @@ func TestShutdownServiceReturnsPanicAsError(t *testing.T) {
 	test.That(t, strings.HasPrefix(err.Error(), "shutdown panic: cleanup panicked"), is.True)
 }
 
+func TestShutdownServiceGivesActionContextWithTimeout(t *testing.T) {
+	// Arrange.
+	var hasDeadline bool
+	s := NewShutdownService(50*time.Millisecond, func(ctx context.Context) error {
+		_, hasDeadline = ctx.Deadline()
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Act.
+	start := time.Now()
+	err := s.Run(ctx)
+	elapsed := time.Since(start)
+
+	// Assert.
+	test.That(t, hasDeadline, is.True)
+	test.That(t, elapsed >= 50*time.Millisecond, is.True)
+	test.That(t, elapsed < time.Second, is.True)
+	test.That(t, errors.Is(err, context.DeadlineExceeded), is.True)
+}
+
 func TestRunShutdownServicesWaitForOtherServicesToStop(t *testing.T) {
 	// Arrange.
 	var serviceStopped atomic.Bool
 	var stoppedBeforeCleanup atomic.Bool
 
-	shutdown := NewShutdownService(func() error {
+	shutdown := NewShutdownService(time.Second, func(context.Context) error {
 		stoppedBeforeCleanup.Store(serviceStopped.Load())
 		return nil
 	})
@@ -83,7 +107,7 @@ func TestRunShutdownServicesAfterServiceError(t *testing.T) {
 	// Arrange.
 	cleanedUp := false
 	services := []Service{
-		NewShutdownService(func() error { cleanedUp = true; return nil }),
+		NewShutdownService(time.Second, func(context.Context) error { cleanedUp = true; return nil }),
 		NewTimeoutService("Timeout1", 50*time.Millisecond),
 	}
 
@@ -101,8 +125,8 @@ func TestRunShutdownServicesAfterServiceError(t *testing.T) {
 func TestRunJoinsTerminationAndShutdownErrors(t *testing.T) {
 	// Arrange.
 	services := []Service{
-		NewShutdownService(func() error { return errors.New("first failed") }),
-		NewShutdownService(func() error { return errors.New("second failed") }),
+		NewShutdownService(time.Second, func(context.Context) error { return errors.New("first failed") }),
+		NewShutdownService(time.Second, func(context.Context) error { return errors.New("second failed") }),
 		NewTimeoutService("Timeout1", 50*time.Millisecond),
 	}
 
@@ -122,7 +146,7 @@ func TestRunWithOnlyShutdownServiceWaitsForContext(t *testing.T) {
 	// Arrange.
 	var cleanedUp atomic.Bool
 	services := []Service{
-		NewShutdownService(func() error { cleanedUp.Store(true); return nil }),
+		NewShutdownService(time.Second, func(context.Context) error { cleanedUp.Store(true); return nil }),
 	}
 
 	app, ctx, cancel := SetupRunTest(false, services)

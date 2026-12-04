@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"time"
 )
 
 // ShutdownService is a Service that runs a single cleanup action once the
@@ -17,21 +18,26 @@ import (
 // If App.Services returns an error, no ShutdownService actions run.  Release
 // anything already created yourself before returning the error.
 type ShutdownService struct {
-	action func() error
+	timeout time.Duration
+	action  func(ctx context.Context) error
 }
 
 var _ Service = &ShutdownService{}
 
 // NewShutdownService creates a ShutdownService that runs action when the
-// application shuts down.
-func NewShutdownService(action func() error) *ShutdownService {
-	return &ShutdownService{action: action}
+// application shuts down.  The context passed to action ends after timeout, and
+// action should return as soon as possible once it does.
+func NewShutdownService(timeout time.Duration, action func(ctx context.Context) error) *ShutdownService {
+	return &ShutdownService{timeout: timeout, action: action}
 }
 
-// Run waits for ctx to end, then runs the action.  A panic in the action is
-// returned as an error.
+// Run waits for ctx to end, then runs the action with a context that ends
+// after the service's timeout.  A panic in the action is returned as an error.
 func (s *ShutdownService) Run(ctx context.Context) (err error) {
 	<-ctx.Done()
+
+	actionCtx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	defer cancel()
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -39,5 +45,5 @@ func (s *ShutdownService) Run(ctx context.Context) (err error) {
 		}
 	}()
 
-	return s.action()
+	return s.action(actionCtx)
 }
