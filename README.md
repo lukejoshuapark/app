@@ -10,6 +10,7 @@ Easy orchestration and management of services at runtime!
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/lukejoshuapark/app"
@@ -23,7 +24,7 @@ func main() {
 
 type App struct{}
 
-func (a *App) Services() ([]app.Service, error) {
+func (a *App) Services(ctx context.Context) ([]app.Service, error) {
 	return []app.Service{
 		NewWaitingService(),
 	}, nil
@@ -39,7 +40,7 @@ func NewWaitingService() *WaitingService {
 	return &WaitingService{}
 }
 
-func Run(ctx context.Context) error {
+func (s *WaitingService) Run(ctx context.Context) error {
 	fmt.Println("I'm just going to sit here until the application terminates...")
 	<-ctx.Done()
 
@@ -67,6 +68,41 @@ long as it:
 Passing your implementation of `app.App` to `app.Run` starts the application.
 The runtime layer handles termination signals by cancelling the context provided
 to each service.
+
+## Cleaning Up
+
+Resources created in `Services` often need releasing once the application has
+stopped.  Wrap each cleanup action in a `ShutdownService` and return it
+alongside your other services:
+
+```go
+func (a *App) Services(ctx context.Context) ([]app.Service, error) {
+	db, err := sql.Open("postgres", a.dsn)
+	if err != nil {
+		return nil, err
+	}
+
+	cache, err := NewCache(a.cacheAddr)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+
+	return []app.Service{
+		app.NewShutdownService(db.Close),
+		app.NewShutdownService(cache.Close),
+		NewAPIService(db, cache),
+	}, nil
+}
+```
+
+Shutdown actions only run after every other service has returned, so nothing
+is still using the resources they release.  They run concurrently, in no
+particular order.  Any errors they return, including panics, are joined into
+the error returned by `app.Run`.
+
+If `Services` returns an error, no shutdown actions run, so release anything
+already created before returning the error.
 
 ---
 

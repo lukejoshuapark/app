@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -26,15 +27,34 @@ func runInContext(ctx context.Context, stop context.CancelFunc, app App) error {
 		return err
 	}
 
-	serviceCount := len(services)
-	if serviceCount < 1 {
+	if len(services) < 1 {
 		return nil
 	}
 
-	// Start the services and prepare a channel for their error results.
-	errc := make(chan error, serviceCount)
+	// Split out the shutdown services.  They get their own context that only
+	// ends once every other service has returned.
+	var regular, shutdown []Service
 	for _, service := range services {
+		if _, ok := service.(*ShutdownService); ok {
+			shutdown = append(shutdown, service)
+		} else {
+			regular = append(regular, service)
+		}
+	}
+
+	shutdownCtx, endShutdown := context.WithCancel(context.Background())
+	defer endShutdown()
+
+	// Start the services and prepare channels for their error results.
+	serviceCount := len(regular)
+	errc := make(chan error, serviceCount)
+	for _, service := range regular {
 		startService(ctx, errc, service)
+	}
+
+	shutdownErrc := make(chan error, len(shutdown))
+	for _, service := range shutdown {
+		startService(shutdownCtx, shutdownErrc, service)
 	}
 
 	// Wait for our first error, or the context to end.  If we receive an error
@@ -58,10 +78,17 @@ func runInContext(ctx context.Context, stop context.CancelFunc, app App) error {
 		errorCount++
 	}
 
-	// Close the error channel and return the termination error, if there was
-	// one.
-	close(errc)
-	return terminationError
+	// Every other service has stopped, so let the shutdown services run their
+	// actions and wait for them to finish.
+	endShutdown()
+	errs := []error{terminationError}
+	for range shutdown {
+		errs = append(errs, <-shutdownErrc)
+	}
+
+	// Return the termination error, if there was one, joined with any errors
+	// from the shutdown services.
+	return errors.Join(errs...)
 }
 
 func startService(ctx context.Context, errc chan<- error, service Service) {
